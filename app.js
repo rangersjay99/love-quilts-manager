@@ -3,7 +3,7 @@
 // Copyright © 2026 Jay. All rights reserved.
 // Personal and authorized guild use only. See LICENSE.txt.
 
-const VERSION='7.8.68';
+const VERSION='7.8.69';
 const KEY='love_quilts_v1';
 const RECOVERY_KEY='love_quilts_v1_recovery';
 const CLOUD_KEY='love_quilts_cloud_v1';
@@ -477,7 +477,7 @@ function renderInventory(){
 function renderHistory(){
   const c=el('historyCharity').value,t=el('historyType').value;
   const list=[...data.transactions].filter(x=>(!c||x.charity===c)&&(!t||x.type===t)).sort((a,b)=>b.date.localeCompare(a.date)||b.id.localeCompare(a.id));
-  el('historyList').innerHTML=list.length?list.map(x=>{const n=activityValue(x),inventoryEffect=value(x);return`<div class="item"><div class="head"><div><div class="title ${n<0?'negative':'positive'}">${n>0?'+':''}${n} ${esc(x.size)}</div><div class="meta">${esc(x.charity)} · Activity date ${fmtDate(x.date)}</div>${x.note?`<div class="meta">${esc(x.note)}</div>`:''}${x.sourceType==='HOLD_DISTRIBUTION'?'<div class="meta">Earlier deferred distribution record.</div>':''}${auditText(x)?`<div class="audit-meta">${esc(auditText(x))}</div>`:''}${x.type==='ADJUST'?'<div class="meta"><span class="flag">Adjusted inventory</span></div>':''}${x.sourceNeedId?'<div class="meta"><span class="flag distribution-link-flag">Linked distribution</span></div>':''}${x.sourceHoldId?'<div class="meta"><span class="flag">Deferred record</span></div>':''}</div><b>${transactionLabel(x)}</b></div><div class="actions"><button onclick="editTx('${x.id}')">Edit</button><button onclick="deleteTx('${x.id}')">Delete</button></div></div>`}).join(''):'<div class="empty">No matching history.</div>';
+  el('historyList').innerHTML=list.length?list.map(x=>{const n=activityValue(x),inventoryEffect=value(x);return`<div class="item"><div class="head"><div><div class="title ${n<0?'negative':'positive'}">${n>0?'+':''}${n} ${esc(x.size)}</div><div class="meta">${esc(x.charity)} · Activity date ${fmtDate(x.date)}</div>${x.note?`<div class="meta">${esc(x.note)}</div>`:''}${x.sourceType==='HOLD_DISTRIBUTION'?'<div class="meta">Earlier deferred distribution record.</div>':''}${auditText(x)?`<div class="audit-meta">${esc(auditText(x))}</div>`:''}${x.type==='ADJUST'?'<div class="meta"><span class="flag">Adjusted inventory</span></div>':''}${x.sourceNeedId?'<div class="meta"><span class="flag distribution-link-flag">Linked distribution</span></div>':''}${x.sourceHoldId?'<div class="meta"><span class="flag">Deferred record</span></div>':''}</div><b>${transactionLabel(x)}</b></div>${['INVENTORY_TRANSFER_OUT','INVENTORY_TRANSFER_IN'].includes(x.sourceType)?'<div class="meta">Paired transfer · use Transfer Quilts to reverse.</div>':`<div class="actions"><button onclick="editTx('${x.id}')">Edit</button><button onclick="deleteTx('${x.id}')">Delete</button></div>`}</div>`}).join(''):'<div class="empty">No matching history.</div>';
   if(el('inventoryHistorySummary'))el('inventoryHistorySummary').textContent=`${list.length} matching ${list.length===1?'activity record':'activity records'}.`;
 }
 function fulfilledQty(n){return Math.max(0,Math.floor(Number(n?.fulfilledQty||0)))}
@@ -1709,9 +1709,9 @@ window.lqRefreshSaveStatus=updateSaveStatus;
 
 document.addEventListener('DOMContentLoaded',()=>{
   document.body.style.overflow='hidden';setupSettingsGroups();setupRecordGroups();el('continueBtn').addEventListener('click',closeSplash);el('txDate').value=today();el('needMonth').value=monthNow();
-  localStorage.setItem(KEY,JSON.stringify(data));if(!status.lastSavedAt){status.lastSavedAt=new Date().toISOString();persistStatus()}createRecoverySnapshot('Update 7.8.68 opened',data);
+  localStorage.setItem(KEY,JSON.stringify(data));if(!status.lastSavedAt){status.lastSavedAt=new Date().toISOString();persistStatus()}createRecoverySnapshot('Update 7.8.69 opened',data);
   loadExternalFields();renderAll();setMode('IN');
-  if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=7.8.68',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{}));
+  if('serviceWorker'in navigator)window.addEventListener('load',()=>navigator.serviceWorker.register('./sw.js?v=7.8.69',{updateViaCache:'none'}).then(r=>r.update()).catch(()=>{}));
 });
 
 
@@ -2362,7 +2362,7 @@ renderReports=function(){
 // iPhone direct printing, active-record totals, shared audit history,
 // printable blank inventory sheet, and a customizable organization logo.
 
-const LQM_DEFAULT_LOGO='icons/love-quilts-manager-512-v7818.png?v=7.8.68';
+const LQM_DEFAULT_LOGO='icons/love-quilts-manager-512-v7818.png?v=7.8.69';
 const LQM_AUDIT_LIMIT=200;
 
 // Unassigned/Storage is now a valid active inventory category. It counts in
@@ -4439,3 +4439,101 @@ function quiltSizeReportSpec() {
   });
   return {kind: 'quilt-size', title: report.title, filename: filePart(report.title) + '_' + today() + '.pdf', bytes};
 }
+
+
+/* ===== Update 7.8.69: transfer existing inventory between charities ===== */
+const LQM7869_TRANSFER_OUT='INVENTORY_TRANSFER_OUT';
+const LQM7869_TRANSFER_IN='INVENTORY_TRANSFER_IN';
+const LQM7869_TRANSFER_FIELDS=['transferFrom','transferTo','transferSize','transferQty','transferNote'];
+function lqm7869IsTransfer(record){return [LQM7869_TRANSFER_OUT,LQM7869_TRANSFER_IN].includes(record?.sourceType)}
+function lqm7869BuildTransferPlan(input, inventory, charities, sizes, eligible){
+  const from=String(input.from||''),to=String(input.to||''),size=String(input.size||''),raw=String(input.qty??'').trim(),qty=Number(raw);
+  if(!charities.includes(from)||!charities.includes(to)||from===to)throw Error('Select two different charities.');
+  if(!sizes.includes(size)||!eligible(to,size))throw Error('Select a quilt size accepted by the destination charity.');
+  if(!/^\d+$/.test(raw)||!Number.isSafeInteger(qty)||qty<1)throw Error('Enter a whole quantity of 1 or more.');
+  const source=Number(inventory[from+'|'+size]||0),destination=Number(inventory[to+'|'+size]||0);
+  if(qty>source)throw Error('Only '+source+' quilts are currently available for transfer from '+from+' in this size.');
+  if(!Number.isSafeInteger(destination+qty)||destination+qty<0)throw Error('The destination inventory needs to be corrected first.');
+  const total=Object.values(inventory).reduce((sum,n)=>sum+Number(n||0),0);
+  return {from,to,size,qty,note:String(input.note||'').trim(),source,destination,total};
+}
+function lqm7869TransferRecords(plan, id, date, stamp, email){
+  const note='Transfer '+plan.qty+' '+plan.size+' quilts from '+plan.from+' to '+plan.to+(plan.note?' — '+plan.note:'');
+  const common={date,type:'ADJUST',size:plan.size,qty:plan.qty,note,sourceNeedId:'',sourceHoldId:'',createdBy:email,createdAt:stamp,updatedBy:email,updatedAt:stamp};
+  return [
+    {...common,id:id+'-out',charity:plan.from,adjustment:-plan.qty,sourceType:LQM7869_TRANSFER_OUT},
+    {...common,id:id+'-in',charity:plan.to,adjustment:plan.qty,sourceType:LQM7869_TRANSFER_IN}
+  ];
+}
+function lqm7869Charities(){return lqm7860ManagedCharities()}
+function lqm7869TransferInput(){return {from:el('transferFrom').value,to:el('transferTo').value,size:el('transferSize').value,qty:el('transferQty').value,note:el('transferNote').value}}
+function lqm7869Select(node,choices,placeholder){
+  const current=node.value;
+  node.innerHTML='<option value="">'+esc(placeholder)+'</option>'+choices.map(value=>'<option value="'+esc(value)+'">'+esc(value)+'</option>').join('');
+  node.value=choices.includes(current)?current:'';
+  return node;
+}
+function lqm7869RefreshTransfer(){
+  if(!el('transferFrom'))return;
+  const charities=lqm7869Charities();
+  const from=lqm7869Select(el('transferFrom'),charities,'Select source charity').value;
+  const to=lqm7869Select(el('transferTo'),charities.filter(c=>c!==from),'Select destination charity').value;
+  const choices=from&&to?data.sizes.filter(size=>onHand(from,size)>0&&lqm7860SizeIsEligible(to,size)):[];
+  const select=lqm7869Select(el('transferSize'),choices,'Select available size');select.disabled=!from||!to||!choices.length;
+  if(!select.value&&choices.length===1)select.value=choices[0];
+  const size=select.value, available=from&&size?onHand(from,size):0;
+  el('transferAvailable').textContent=from&&to&&!choices.length?'No available quilt sizes accepted by the destination.':size?available+' available in '+from+' — '+size:'Select both charities and a quilt size.';
+  el('transferQty').max=String(Math.max(0,available));
+}
+function lqm7869ResetTransfer(){
+  LQM7869_TRANSFER_FIELDS.forEach(id=>{if(el(id))el(id).value=''});
+  lqm7869RefreshTransfer();
+}
+function lqm7869TransferDirty(){return LQM7869_TRANSFER_FIELDS.some(id=>String(el(id)?.value||'').trim()!=='')}
+function lqm7869Synced(){return navigator.onLine&&window.lqFirebaseState?.verified===true&&!!window.lqFirebaseState.email}
+function lqm7869Plan(){return lqm7869BuildTransferPlan(lqm7869TransferInput(),invMap(),lqm7869Charities(),data.sizes,lqm7860SizeIsEligible)}
+function lqm7869ReviewTransfer(){
+  if(!lqm7869Synced())return notice('transferNotice','Wait until shared data is verified and all changes are synced before transferring quilts.');
+  let plan;try{plan=lqm7869Plan()}catch(error){return notice('transferNotice',error.message)}
+  const summary=[
+    reviewLine('From charity',plan.from),reviewLine('To charity',plan.to),reviewLine('Quilt size',plan.size),reviewLine('Quantity',plan.qty),
+    reviewTotals(plan.from+' — '+plan.size,plan.source,plan.source-plan.qty),
+    reviewTotals(plan.to+' — '+plan.size,plan.destination,plan.destination+plan.qty),
+    reviewTotals('Total inventory in storage',plan.total,plan.total),
+    plan.note?reviewLine('Note',plan.note):'',
+    '<div class="entry-review-note">This reassigns existing quilts in storage. It does not change quilts made, distributed or requested.</div>'
+  ].join('');
+  openEntryReview('Review Transfer Quilts',summary,'Confirm Transfer',()=>lqm7869CommitTransfer(plan));
+}
+function lqm7869CommitTransfer(reviewed){
+  if(!lqm7869Synced())return notice('transferNotice','Shared data is no longer verified. Wait for sync, then review again.');
+  let plan;try{plan=lqm7869Plan()}catch(error){return notice('transferNotice',error.message)}
+  if(JSON.stringify(plan)!==JSON.stringify(reviewed))return notice('transferNotice','Inventory or transfer details changed. Please review the updated transfer.');
+  const before=clone(data),stamp=nowIso(),email=currentUserEmail(),id='transfer-'+uid();
+  const records=lqm7869TransferRecords(plan,id,today(),stamp,email);
+  createRecoverySnapshot('Before transferring quilts');
+  data.transactions.push(...records);
+  if(!save('Inventory transfer: '+plan.qty+' '+plan.size+' from '+plan.from+' to '+plan.to)){
+    data=before;lqm7847AuditBaseline=lqmAuditSnapshot();lqm7847AuditHistoryBaseline=clone(data.auditLog||[]);renderAll();
+    return notice('transferNotice','The transfer could not be confirmed. Check the inventory and browser storage before retrying.');
+  }
+  lqm7869ResetTransfer();renderAll();
+  notice('transferNotice',plan.qty+' quilts transferred from '+plan.from+' to '+plan.to+'. Check for shared-data verification.',true);
+}
+const lqm7869BaseRenderAll=renderAll;
+renderAll=function(){const result=lqm7869BaseRenderAll();lqm7869RefreshTransfer();return result};
+const lqm7869BaseAuditSummary=lqmAuditSummary;
+lqmAuditSummary=function(record,type){return type==='Inventory'&&lqm7869IsTransfer(record)?transactionLabel(record)+' · '+record.note:lqm7869BaseAuditSummary(record,type)};
+const lqm7869BaseTransactionLabel=transactionLabel;
+transactionLabel=function(record){return record?.sourceType===LQM7869_TRANSFER_OUT?'TRANSFER OUT':record?.sourceType===LQM7869_TRANSFER_IN?'TRANSFER IN':lqm7869BaseTransactionLabel(record)};
+const lqm7869BaseAuditLabel=lqm7862EntryLabel;
+lqm7862EntryLabel=function(entry){const record=lqm7862Record(entry);return lqm7869IsTransfer(record)?transactionLabel(record):lqm7869BaseAuditLabel(entry)};
+const lqm7869BaseEditTx=editTx;
+editTx=function(id){if(lqm7869IsTransfer(data.transactions.find(record=>record.id===id)))return alert('Transfer records are paired. To correct a transfer, use Transfer Quilts to move the appropriate quantity back.');return lqm7869BaseEditTx(id)};
+const lqm7869BaseDeleteTx=deleteTx;
+deleteTx=function(id){if(lqm7869IsTransfer(data.transactions.find(record=>record.id===id)))return alert('Transfer records cannot be deleted individually. Reverse the transfer using Transfer Quilts.');return lqm7869BaseDeleteTx(id)};
+const lqm7869BaseViewUnsaved=lqm7861ViewUnsaved;
+lqm7861ViewUnsaved=function(view){const pending=lqm7869BaseViewUnsaved(view);if(view==='inventory'&&lqm7869TransferDirty())return {label:pending?pending.label+' and Transfer Quilts':'Transfer Quilts',discard:()=>{pending?.discard();lqm7869ResetTransfer()}};return pending};
+window.addEventListener('beforeunload',event=>{if(lqm7869TransferDirty()){event.preventDefault();event.returnValue=''}});
+document.addEventListener('DOMContentLoaded',lqm7869RefreshTransfer,{once:true});
+/* ===== End Update 7.8.69 ===== */

@@ -647,11 +647,31 @@ function addDiffOperations(operations, collectionName, localItems, remoteItems, 
   }
 }
 
+// Keep the two inventory-adjustment documents for each transfer in the same
+// Firestore batch, even when a large repair sync crosses the chunk boundary.
+function lqm7869OperationChunks(operations, chunkSize = 400) {
+  const groups = [], transfers = new Map();
+  for (const operation of operations) {
+    const record = operation.data;
+    const paired = operation.type === 'set' &&
+      ['INVENTORY_TRANSFER_OUT', 'INVENTORY_TRANSFER_IN'].includes(record?.sourceType);
+    const id = paired ? String(record.id || '').match(/^(transfer-.+)-(?:out|in)$/)?.[1] : null;
+    if (!id) { groups.push([operation]); continue; }
+    if (!transfers.has(id)) { const group = []; transfers.set(id, group); groups.push(group); }
+    transfers.get(id).push(operation);
+  }
+  const chunks = []; let chunk = [];
+  for (const group of groups) {
+    if (chunk.length && chunk.length + group.length > chunkSize) { chunks.push(chunk); chunk = []; }
+    chunk.push(...group);
+  }
+  if (chunk.length) chunks.push(chunk);
+  return chunks;
+}
 async function commitOperations(operations) {
-  const chunkSize = 400;
-  for (let index = 0; index < operations.length; index += chunkSize) {
+  for (const chunk of lqm7869OperationChunks(operations)) {
     const batch = writeBatch(db);
-    for (const operation of operations.slice(index, index + chunkSize)) {
+    for (const operation of chunk) {
       if (operation.type === 'set') batch.set(operation.ref, operation.data);
       else batch.delete(operation.ref);
     }
